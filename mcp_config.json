@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "sidekick": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

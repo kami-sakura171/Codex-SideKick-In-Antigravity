@@ -1,0 +1,12 @@
+{
+  "name": "codex-sidekick",
+  "displayName": "Codex Sidekick",
+  "version": "0.1.0",
+  "description": "Side-pane coding workbench and agent bridge powered by your local OpenAI Codex CLI (app-server), supporting ChatGPT Plus/Pro auth, live reasoning, command/diff cards, approvals, and thread resumption.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Codex Sidekick workbench in the side pane",
+    "Ask Codex Sidekick to review uncommitted changes or inspect this codebase",
+    "Delegate a coding task to my local Codex CLI"
+  ]
+}
