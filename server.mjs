@@ -10,7 +10,7 @@ import {
   RESOURCE_MIME_TYPE,
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { CodexRuntimeManager } from './lib/codex-rpc.mjs';
+import { CodexRuntimeManager, writeLocalClipboard } from './lib/codex-rpc.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = 'ui://codex-sidekick/app.html';
@@ -178,15 +178,30 @@ function registerAppOnlyTool(name, description, inputSchema, handler) {
         },
       },
     },
-    handler,
+    async (...args) => {
+      try {
+        return await handler(...args);
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: err?.message || String(err) }],
+        };
+      }
+    },
   );
 }
 
 registerAppOnlyTool(
   'app_codex_state',
   'Get full Codex app-server workbench state for the UI.',
-  {},
-  async () => appResult(await codex.getFullUiState()),
+  { refreshThreads: z.boolean().optional() },
+  async ({ refreshThreads } = {}) => {
+    await codex.ensureRunning();
+    if (refreshThreads) {
+      await codex.refreshThreads();
+    }
+    return appResult(await codex.getFullUiState());
+  },
 );
 
 registerAppOnlyTool(
@@ -210,13 +225,47 @@ registerAppOnlyTool(
 );
 
 registerAppOnlyTool(
-  'app_codex_send',
-  'Send a prompt or steer an active Codex turn.',
+  'app_codex_upload_image',
+  'Validate and store an image attachment before sending a Codex message.',
   {
-    message: z.string().min(1),
+    name: z.string().optional(),
+    mimeType: z.string().optional(),
+    dataBase64: z.string().min(1),
+    width: z.number().optional(),
+    height: z.number().optional(),
+  },
+  async ({ name, mimeType, dataBase64, width, height }) =>
+    appResult(codex.uploadImageAttachment({ name, mimeType, dataBase64, width, height })),
+);
+
+registerAppOnlyTool(
+  'app_codex_get_attachment_preview',
+  'Read a controlled preview data URL for an uploaded or historical image attachment.',
+  {
+    attachmentId: z.string().min(1),
+  },
+  async ({ attachmentId }) => appResult(codex.getAttachmentPreview(attachmentId)),
+);
+
+registerAppOnlyTool(
+  'app_codex_copy_text',
+  'Write text to the local machine clipboard via stdin when browser clipboard APIs are restricted.',
+  {
+    text: z.string(),
+  },
+  async ({ text }) => appResult(await writeLocalClipboard(text)),
+);
+
+registerAppOnlyTool(
+  'app_codex_send',
+  'Send a prompt (text and/or uploaded image attachments) or steer an active Codex turn.',
+  {
+    message: z.string().optional().default(''),
+    attachmentIds: z.array(z.string()).max(4).optional().default([]),
     mode: z.enum(['send', 'steer']).optional(),
   },
-  async ({ message, mode }) => appResult(await codex.sendMessage({ message, mode })),
+  async ({ message, attachmentIds, mode }) =>
+    appResult(await codex.sendMessage({ message, attachmentIds, mode })),
 );
 
 registerAppOnlyTool(
@@ -234,10 +283,51 @@ registerAppOnlyTool(
 );
 
 registerAppOnlyTool(
+  'app_codex_read_thread',
+  'Phase 1: Read history of an existing Codex thread immediately before resuming.',
+  {
+    threadId: z.string().min(1),
+  },
+  async ({ threadId }) => appResult(await codex.readThread(threadId)),
+);
+
+registerAppOnlyTool(
+  'app_codex_resume_thread',
+  'Phase 2: Resume an already-read Codex thread for writable turns.',
+  {
+    threadId: z.string().min(1),
+    cwdOverride: z.string().optional(),
+    skipResume: z.boolean().optional(),
+    expectedSeq: z.number().optional(),
+  },
+  async ({ threadId, cwdOverride, skipResume, expectedSeq }) =>
+    appResult(await codex.resumeActiveThread(threadId, { cwdOverride, skipResume, expectedSeq })),
+);
+
+registerAppOnlyTool(
   'app_codex_switch_thread',
-  'Resume and switch to an existing Codex thread.',
-  { threadId: z.string().min(1) },
-  async ({ threadId }) => appResult(await codex.switchThread(threadId)),
+  'Read history and resume an existing Codex thread.',
+  {
+    threadId: z.string().min(1),
+    cwdOverride: z.string().optional(),
+    skipResume: z.boolean().optional(),
+  },
+  async ({ threadId, cwdOverride, skipResume }) =>
+    appResult(await codex.switchThread(threadId, { cwdOverride, skipResume })),
+);
+
+registerAppOnlyTool(
+  'app_codex_load_more_threads',
+  'Load the next page of historical Codex threads.',
+  {},
+  async () => appResult(await codex.loadMoreThreads()),
+);
+
+registerAppOnlyTool(
+  'app_codex_load_older_turns',
+  'Load an older page of turns for a paginated Codex thread.',
+  { threadId: z.string().optional() },
+  async ({ threadId } = {}) => appResult(await codex.loadOlderTurns(threadId)),
 );
 
 registerAppOnlyTool(
@@ -273,13 +363,16 @@ registerAppOnlyTool(
 
 registerAppOnlyTool(
   'app_codex_set_config',
-  'Update Codex Sidekick workspace, sandbox mode, approval policy, reviewer, or service tier.',
+  'Update Codex Sidekick workspace, sandbox mode, approval policy, reviewer, service tier, runtime, or timeout.',
   {
     cwd: z.string().optional(),
     sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
     approvalPolicy: z.enum(['on-request', 'never', 'untrusted']).optional(),
     approvalsReviewer: z.enum(['user', 'auto_review']).optional(),
     serviceTier: z.enum(['default', 'fast']).optional(),
+    runtimeSource: z.enum(['auto', 'npm-cli', 'desktop-client', 'ide-extension', 'custom']).optional(),
+    customRuntimePath: z.string().optional(),
+    resumeTimeoutMs: z.number().optional(),
   },
   async (patch) => {
     codex.updateConfig(patch);
