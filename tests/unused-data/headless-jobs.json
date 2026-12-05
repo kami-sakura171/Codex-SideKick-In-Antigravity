@@ -1,0 +1,12 @@
+[
+  {
+    "jobId": "job",
+    "status": "cancelled",
+    "threadId": "other",
+    "turnId": "cancel-turn",
+    "createdAt": 1796494263169,
+    "currentAction": "已手动取消",
+    "updatedAt": 1796494263170,
+    "elapsedMs": 1
+  }
+]

@@ -2315,6 +2315,9 @@ button, input, textarea, select {
 
 .sub-detail-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  overflow-wrap: anywhere;
   justify-content: space-between;
   font-size: 11px;
   color: var(--sk-text-dim);
@@ -2336,6 +2339,8 @@ button, input, textarea, select {
 
 .quota-item-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   justify-content: space-between;
 }
 

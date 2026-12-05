@@ -1,3 +1,4 @@
+import { quotaWindows } from './quota-model.js';
 import { App } from '@modelcontextprotocol/ext-apps';
 import { createThemeController } from './theme.js';
 import { createClipboardService } from './clipboard-service.js';
@@ -130,6 +131,7 @@ let acItems = [];
 let acIndex = 0;
 let acMode = '';
 let pollTimer = null;
+let pollInFlight = false;
 let statusTimer = null;
 
 function esc(str) {
@@ -235,6 +237,7 @@ function autoResize() {
 }
 
 async function callTool(name, args = {}, opts = {}) {
+  const requestSwitchSeq = switchRequestSeq;
   let res;
   try {
     res = await app.callServerTool({ name, arguments: args });
@@ -261,7 +264,7 @@ async function callTool(name, args = {}, opts = {}) {
   }
 
   const sc = res?.structuredContent;
-  if (!opts.manualApply) {
+  if (!opts.manualApply && requestSwitchSeq === switchRequestSeq) {
     if (sc && sc.backend === 'codex-app-server') {
       applyFullState(sc, { fromPoll: Boolean(opts.fromPoll) });
     } else if (sc && 'live' in sc) {
@@ -494,33 +497,28 @@ function applyFullState(sc, opts = {}) {
 }
 
 function ensurePolling() {
-  const needsPoll = Boolean(
-    uiState.live?.isStreaming ||
-    uiState.live?.isSubmitting ||
-    uiState.live?.confirmingSend ||
-    uiState.live?.pendingApproval
-  );
-  if (needsPoll && !pollTimer) {
-    pollTimer = setInterval(async () => {
-      try {
-        await callTool('app_codex_poll', {}, { fromPoll: true, silent: true });
-        if (
-          !uiState.live?.isStreaming &&
-          !uiState.live?.isSubmitting &&
-          !uiState.live?.confirmingSend &&
-          !uiState.live?.pendingApproval
-        ) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-        }
-      } catch {
-        // ignore transient poll error
+  if (pollTimer) return;
+  // Keep account/quota data fresh while idle; serialize polls to avoid stale responses.
+  let lastIdlePoll = 0;
+  pollTimer = setInterval(async () => {
+    const busy = uiState.live?.isStreaming || uiState.live?.isSubmitting ||
+      uiState.live?.confirmingSend || uiState.live?.pendingApproval;
+    if (pollInFlight || document.hidden || (!busy && Date.now() - lastIdlePoll < 30000)) return;
+    pollInFlight = true;
+    lastIdlePoll = Date.now();
+    const seq = switchRequestSeq;
+    const threadId = uiState.threadId;
+    try {
+      const sc = await callTool('app_codex_poll', {}, { manualApply: true, silent: true });
+      if (seq !== switchRequestSeq || threadId !== uiState.threadId || loadingThreadId || localSubmitting) return;
+      if (sc?.backend === 'codex-app-server') applyFullState(sc, { fromPoll: true });
+      else if (sc?.live && sc.threadId === uiState.threadId) {
+        uiState = { ...uiState, ...sc };
+        renderAll({ fromPoll: true });
       }
-    }, 350);
-  } else if (!needsPoll && pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
+    } catch { /* Retry on the next scheduled poll. */ }
+    finally { pollInFlight = false; }
+  }, 350);
 }
 
 function renderBannerBar() {
@@ -675,13 +673,7 @@ function renderAll(opts = {}) {
 
   // Rate limits inline in mode row
   const rl = uiState.rateLimits;
-  if (rl?.primary || rl?.secondary) {
-    const p = rl.primary ? `5h ${rl.primary.usedPercent}%` : '';
-    const s = rl.secondary ? `7d ${rl.secondary.usedPercent}%` : '';
-    $('rateInline').textContent = [p, s].filter(Boolean).join(' · ');
-  } else {
-    $('rateInline').textContent = '';
-  }
+  $('rateInline').textContent = quotaWindows(rl).map(w => `${w.label} 已用 ${w.used}%`).join(' · ');
 
   renderApprovalBar();
 
@@ -727,6 +719,10 @@ function renderAll(opts = {}) {
       renderTopMenu();
     }
     if (activeFloatMenu) renderFloatMenu();
+  } else if (activeTopMenu === 'settings' && $('settingsAccountState')) {
+    const accountEl = $('settingsAccountState');
+    const html = renderAccountSettingsHtml();
+    if (accountEl.innerHTML !== html) accountEl.innerHTML = html;
   } else if (activeTopMenu === 'history' && $('historyScroll')) {
     const scrollEl = $('historyScroll');
     const prevTop = scrollEl.scrollTop;
@@ -1176,6 +1172,9 @@ function toggleTopMenu(kind, triggerEl = null) {
   }
   lastMenuTriggerEl = triggerEl || document.activeElement;
   activeTopMenu = kind;
+  if (kind === 'settings') {
+    callTool('app_codex_state', { refreshAccount: true }, { silent: true, fromPoll: true }).catch(() => {});
+  }
   if (kind === 'history') {
     historyQuery = '';
     callTool('app_codex_state', { refreshThreads: true }, { silent: true, fromPoll: true }).catch(() => {});
@@ -1267,6 +1266,36 @@ function renderHistoryRowsInto(scrollEl) {
   }
 }
 
+function renderAccountSettingsHtml() {
+    const acctText = uiState.account?.email || '本地 Codex';
+    const planText = uiState.account?.planType || '未知方案';
+    const sub = uiState.subscription;
+    let subBadge = planText;
+    let subDetailHtml = '';
+    if (sub?.activeUntil && Number.isFinite(Date.parse(sub.activeUntil))) {
+      const untilDate = new Date(sub.activeUntil);
+      subDetailHtml = `<div class="sub-detail-row"><span>本地登录凭据记录的订阅截止时间</span><span>${esc(untilDate.toLocaleString('zh-CN'))}</span></div>
+        <div class="sub-detail-row"><span>此缓存不代表实时到期或续费状态</span><span>${esc(sub.lastChecked ? `检查于 ${new Date(sub.lastChecked).toLocaleString('zh-CN')}` : '检查时间未知')}</span></div>`;
+    }
+    const buckets = Object.entries(uiState.rateLimitsByLimitId || {});
+    if (!buckets.length && uiState.rateLimits) buckets.push([uiState.rateLimits.limitId || 'codex', uiState.rateLimits]);
+    const resetCnt = uiState.resetCreditsCount ?? 0;
+    const quotaHtml = `<div class="quota-bars">${buckets.map(([id, snapshot]) => `
+      <div class="sub-detail-row"><span>${esc(snapshot.limitName || id)}</span><span>${esc(snapshot.normalModelSlug || '')}</span></div>
+      ${quotaWindows(snapshot).map(w => `<div class="quota-item"><div class="quota-item-row"><span>${esc(w.label)}</span><span>已用 ${w.used}% · 剩余 ${w.remaining}%</span></div><div class="quota-track"><div class="quota-fill" style="width:${w.used}%"></div></div><div class="sub-detail-row">${esc(w.resetLabel)}</div></div>`).join('')}
+    `).join('')}
+      ${!buckets.length ? '<div class="sub-detail-row">额度数据不可用</div>' : ''}
+      ${resetCnt > 0 ? `<div class="sub-detail-row"><span>可用额度重置</span><span>${esc(resetCnt)} 次</span></div>` : ''}
+      <div class="sub-detail-row">${esc(uiState.accountUpdatedAt ? `额度读取于 ${new Date(uiState.accountUpdatedAt).toLocaleString('zh-CN')}` : '尚无成功的额度读取')}</div>
+      ${uiState.accountRefreshError ? `<div class="sub-detail-row">刷新失败，缓存可能已过时：${esc(uiState.accountRefreshError)}</div>` : ''}
+    </div>`;
+
+    return `<div class="acct-row">
+      <span class="acct-email" title="${esc(acctText)}">${esc(acctText)}</span>
+      <span class="plan-badge">${esc(subBadge)}</span>
+    </div>${subDetailHtml}${quotaHtml}`;
+}
+
 function renderTopMenu() {
   const host = $('topMenuHost');
   if (!activeTopMenu) {
@@ -1312,32 +1341,6 @@ function renderTopMenu() {
   }
 
   if (activeTopMenu === 'settings') {
-    const acctText = uiState.account?.email || '本地 Codex';
-    const planText = uiState.account?.planType || uiState.subscription?.planType || 'plus';
-    const sub = uiState.subscription;
-    let subBadge = planText;
-    let subDetailHtml = '';
-    if (sub?.activeUntil) {
-      const untilDate = new Date(sub.activeUntil);
-      const msLeft = Math.max(0, untilDate.getTime() - Date.now());
-      const days = Math.floor(msLeft / 86400000);
-      const hrs = Math.floor((msLeft % 86400000) / 3600000);
-      const remainLabel = msLeft <= 0 ? '已到期' : (days > 0 ? `剩 ${days} 天 ${hrs} 小时` : `剩 ${hrs} 小时`);
-      subBadge = `${planText} · ${days > 0 ? `剩${days}天` : remainLabel}`;
-      const dateFmt = untilDate.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
-      subDetailHtml = `<div class="sub-detail-row"><span>订阅${msLeft <= 0 ? '已到期' : remainLabel}</span><span>${esc(dateFmt)} 到期</span></div>`;
-    }
-    const pUsed = uiState.rateLimits?.primary?.usedPercent ?? null;
-    const sUsed = uiState.rateLimits?.secondary?.usedPercent ?? null;
-    const resetCnt = uiState.resetCreditsCount ?? 0;
-    const quotaHtml = (pUsed !== null || sUsed !== null || resetCnt > 0)
-      ? `<div class="quota-bars">
-          ${pUsed !== null ? `<div class="quota-item"><div class="quota-item-row"><span>5 小时窗口</span><span>${pUsed}%</span></div><div class="quota-track"><div class="quota-fill" style="width:${Math.min(100, pUsed)}%"></div></div></div>` : ''}
-          ${sUsed !== null ? `<div class="quota-item"><div class="quota-item-row"><span>7 天窗口</span><span>${sUsed}%</span></div><div class="quota-track"><div class="quota-fill" style="width:${Math.min(100, sUsed)}%"></div></div></div>` : ''}
-          ${resetCnt > 0 ? `<div class="sub-detail-row"><span>免费 Full Reset 额度重置</span><span>可用 ${resetCnt} 次</span></div>` : ''}
-        </div>`
-      : '';
-
     const rtInfo = uiState.runtimeInfo || {};
     const rtAvail = uiState.availableRuntimes || [];
     const rtLabelMap = {
@@ -1373,12 +1376,7 @@ function renderTopMenu() {
       </div>
       <div class="settings-card-body">
         <div id="settingsCommonPane" class="field-group ${settingsTab === 'common' ? '' : 'hidden'}" style="gap:12px;">
-          <div class="acct-row">
-            <span class="acct-email" title="${esc(acctText)}">${esc(acctText)}</span>
-            <span class="plan-badge">${esc(subBadge)}</span>
-          </div>
-          ${subDetailHtml}
-          ${quotaHtml}
+          <div id="settingsAccountState">${renderAccountSettingsHtml()}</div>
           <div class="field-group">
             <label for="cfgCwd">默认工作目录 (cwd)</label>
             <input id="cfgCwd" type="text" value="${esc(uiState.cwd || '')}" />

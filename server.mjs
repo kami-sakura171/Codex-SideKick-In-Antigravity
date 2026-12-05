@@ -11,9 +11,11 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { CodexRuntimeManager, writeLocalClipboard } from './lib/codex-rpc.mjs';
+import { buildInlineRunCardHtml } from './lib/run-card.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = 'ui://codex-sidekick/app.html';
+const RUN_CARD_URI = 'ui://codex-sidekick/run-card.html';
 const APP_HTML_PATH = process.env.CODEX_SIDEKICK_HTML || path.join(__dirname, 'dist', 'app.html');
 
 function resolveDataDir() {
@@ -111,16 +113,82 @@ registerAppTool(
   },
 );
 
-server.registerTool(
+registerAppResource(
+  server,
+  'Codex Sidekick Run Card',
+  RUN_CARD_URI,
+  {
+    description: 'Inline live progress card for Codex delegated tasks and code reviews',
+  },
+  async () => ({
+    contents: [
+      {
+        uri: RUN_CARD_URI,
+        mimeType: RESOURCE_MIME_TYPE,
+        text: buildInlineRunCardHtml({
+          title: 'Codex Sidekick',
+          accentColor: '#38bdf8',
+          statusToolName: 'app_codex_run_card_state',
+          initialSnapshot: { jobs: codex.listHeadlessJobs(5) },
+        }),
+        _meta: {
+          ui: {
+            prefersBorder: false,
+          },
+        },
+      },
+    ],
+  }),
+);
+
+function formatCodexJobResponse(res) {
+  if (res.status === 'running') {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `[Codex · 后台运行中 · job:${res.jobId} · ${res.model} · effort:${res.effort} · thread:${res.threadId}]\n当前状态: ${res.currentAction}\n请使用 codex_job_status(jobId: "${res.jobId}") 查询进度或结果。`,
+        },
+      ],
+      structuredContent: res,
+    };
+  }
+  const cmdNote = res.commands?.length
+    ? `\n[Commands: ${res.commands.map((c) => `${c.command} (${c.exitCode ?? c.status})`).join('; ')}]`
+    : '';
+  const diffNote = res.fileChanges?.length
+    ? `\n[Files changed: ${res.fileChanges.map((f) => f.path).join(', ')}]`
+    : '';
+  const scopeNote = res.outOfScopeFiles?.length
+    ? `\n[Out-of-scope edits warning: ${res.outOfScopeFiles.join(', ')}]`
+    : '';
+  const verifyNote = res.verifyResult
+    ? `\n[Verify \`${res.verifyResult.command}\`: ${res.verifyResult.ok ? 'PASS' : `FAIL (exit ${res.verifyResult.exitCode})`}${res.fixRoundsUsed ? `, auto-fix rounds: ${res.fixRoundsUsed}` : ''}]`
+    : '';
+  const errNote = res.error ? `\n[Error: ${res.error}]` : '';
+  return {
+    isError: Boolean(res.status === 'failed' || (res.error && !res.text)),
+    content: [
+      {
+        type: 'text',
+        text: `[Codex · ${res.model} · effort:${res.effort} · job:${res.jobId} · thread:${res.threadId}]${cmdNote}${diffNote}${scopeNote}${verifyNote}${errNote}\n\n${res.text}`,
+      },
+    ],
+    structuredContent: res,
+  };
+}
+
+registerAppTool(
+  server,
   'ask_codex',
   {
     title: 'Ask Local Codex CLI',
     description:
-      'Delegate a coding, review, analysis, or shell task to your locally installed OpenAI Codex CLI (`codex app-server`) and wait for its final output.',
+      'Delegate a coding, debugging, investigation, or shell task to your locally installed OpenAI Codex CLI (`codex app-server`). Supports background execution, thread continuation, write-scope auditing (`allowedPaths`), and post-edit verification (`verifyCommand`). Avoid over-delegating tiny <15-line edits.',
     inputSchema: {
-      prompt: z.string().min(1).describe('Task or question for Codex.'),
+      prompt: z.string().min(1).describe('Bounded task goal, target files/symbols, constraints, and acceptance criteria for Codex.'),
       cwd: z.string().optional().describe('Optional working directory override.'),
-      model: z.string().optional().describe('Optional Codex model slug (e.g. gpt-6.2-sol, gpt-6.1-sol).'),
+      model: z.string().optional().describe('Optional Codex model slug.'),
       effort: z
         .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
         .optional()
@@ -133,34 +201,193 @@ server.registerTool(
         .string()
         .optional()
         .describe('Optional existing Codex thread ID to continue in the same session.'),
+      allowedPaths: z
+        .array(z.string())
+        .optional()
+        .describe('Optional relative path/glob whitelist for write auditing (e.g. ["src/auth/**", "tests/**"]).'),
+      verifyCommand: z
+        .string()
+        .optional()
+        .describe('Optional post-edit verification command (e.g. "npm test" or "node --check index.js"). If it fails, Codex auto-fixes before returning.'),
+      maxFixRounds: z
+        .number()
+        .int()
+        .min(0)
+        .max(2)
+        .optional()
+        .describe('Max automatic fix rounds when verifyCommand fails (default 1, max 2).'),
+      background: z
+        .boolean()
+        .optional()
+        .describe('Run detached and return jobId immediately (recommended for large refactors or long tasks).'),
+    },
+    _meta: {
+      ui: {
+        resourceUri: RUN_CARD_URI,
+      },
     },
   },
-  async ({ prompt, cwd, model, effort, sandbox, threadId }) => {
+  async ({ prompt, cwd, model, effort, sandbox, threadId, allowedPaths, verifyCommand, maxFixRounds, background }) => {
     try {
-      const res = await codex.askCodex({ prompt, cwd, model, effort, sandbox, threadId });
-      const cmdNote = res.commands.length
-        ? `\n[Commands: ${res.commands.map((c) => `${c.command} (${c.exitCode ?? c.status})`).join('; ')}]`
-        : '';
-      const diffNote = res.fileChanges.length
-        ? `\n[Files changed: ${res.fileChanges.map((f) => f.path).join(', ')}]`
-        : '';
-      const errNote = res.error ? `\n[Error: ${res.error}]` : '';
-      return {
-        isError: Boolean(res.error && !res.text),
-        content: [
-          {
-            type: 'text',
-            text: `[Codex · ${res.model} · effort:${res.effort} · thread:${res.threadId}]${cmdNote}${diffNote}${errNote}\n\n${res.text}`,
-          },
-        ],
-        structuredContent: res,
-      };
+      const res = await codex.askCodex({
+        prompt,
+        cwd,
+        model,
+        effort,
+        sandbox,
+        threadId,
+        allowedPaths,
+        verifyCommand,
+        maxFixRounds,
+        background,
+      });
+      return formatCodexJobResponse(res);
     } catch (err) {
       return {
         isError: true,
         content: [{ type: 'text', text: `Codex Sidekick error: ${err.message}` }],
       };
     }
+  },
+);
+
+registerAppTool(
+  server,
+  'review_with_codex',
+  {
+    title: 'Review Code with Codex',
+    description:
+      'Run a read-only code or adversarial architecture/design review using local OpenAI Codex (`review/start`). Never modifies files.',
+    inputSchema: {
+      cwd: z.string().optional().describe('Optional repository working directory.'),
+      target: z
+        .enum(['uncommitted', 'baseBranch', 'custom'])
+        .optional()
+        .describe('Review scope: uncommitted changes (default), diff against baseBranch, or custom instructions.'),
+      baseRef: z
+        .string()
+        .optional()
+        .describe('Base branch name when target="baseBranch" (e.g. "main").'),
+      instructions: z
+        .string()
+        .optional()
+        .describe('Custom review focus or instructions (required if target="custom"; optional focus for adversarial review).'),
+      adversarial: z
+        .boolean()
+        .optional()
+        .describe('Enable adversarial design-challenge review probing assumptions, races, data loss, security, and simpler alternatives.'),
+      model: z.string().optional().describe('Optional Codex model slug.'),
+      effort: z
+        .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+        .optional()
+        .describe('Optional reasoning effort level.'),
+      background: z
+        .boolean()
+        .optional()
+        .describe('Run review in background and return jobId immediately.'),
+      threadId: z.string().optional().describe('Optional existing Codex thread ID.'),
+    },
+    _meta: {
+      ui: {
+        resourceUri: RUN_CARD_URI,
+      },
+    },
+  },
+  async (args) => {
+    try {
+      const res = await codex.reviewWithCodex(args || {});
+      return formatCodexJobResponse(res);
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Codex review error: ${err.message}` }],
+      };
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  'codex_job_status',
+  {
+    title: 'Codex Job Status',
+    description: 'Check live progress or final result of background/recent Codex delegated tasks and reviews.',
+    inputSchema: {
+      jobId: z.string().optional().describe('Specific jobId to inspect; omit to list recent jobs.'),
+      limit: z.number().int().min(1).max(30).optional().describe('Max recent jobs to return when jobId is omitted.'),
+    },
+    _meta: {
+      ui: {
+        resourceUri: RUN_CARD_URI,
+      },
+    },
+  },
+  async ({ jobId, limit } = {}) => {
+    if (jobId) {
+      const job = codex.getHeadlessJob(jobId);
+      if (!job) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `未找到 Codex 任务: ${jobId}` }],
+        };
+      }
+      return formatCodexJobResponse(job);
+    }
+    const jobs = codex.listHeadlessJobs(limit || 10);
+    const summary = jobs.length
+      ? jobs
+          .map(
+            (j) =>
+              `- ${j.jobId} [${j.status}] (${j.kind}, ${Math.round((j.elapsedMs || 0) / 1000)}s) ${j.currentAction} — ${j.promptPreview}`,
+          )
+          .join('\n')
+      : '暂无 Codex 后台/委派任务记录。';
+    return appResult({ jobs }, summary);
+  },
+);
+
+server.registerTool(
+  'codex_job_cancel',
+  {
+    title: 'Cancel Codex Job',
+    description: 'Cancel a running background Codex task or review.',
+    inputSchema: {
+      jobId: z.string().min(1).describe('The running jobId to cancel.'),
+    },
+  },
+  async ({ jobId }) => {
+    try {
+      const job = await codex.cancelHeadlessJob(jobId);
+      return appResult(job, `Codex 任务 ${job.jobId} 状态: ${job.status}`);
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `取消失败: ${err.message}` }],
+      };
+    }
+  },
+);
+
+registerAppTool(
+  server,
+  'app_codex_run_card_state',
+  {
+    description: 'Internal live polling endpoint for Codex inline run card.',
+    inputSchema: {
+      jobId: z.string().optional(),
+    },
+    _meta: {
+      ui: {
+        resourceUri: RUN_CARD_URI,
+        visibility: ['app'],
+      },
+    },
+  },
+  async ({ jobId } = {}) => {
+    if (jobId) {
+      return appResult({ job: codex.getHeadlessJob(jobId), jobs: codex.listHeadlessJobs(5) });
+    }
+    return appResult({ jobs: codex.listHeadlessJobs(5) });
   },
 );
 
@@ -194,9 +421,10 @@ function registerAppOnlyTool(name, description, inputSchema, handler) {
 registerAppOnlyTool(
   'app_codex_state',
   'Get full Codex app-server workbench state for the UI.',
-  { refreshThreads: z.boolean().optional() },
-  async ({ refreshThreads } = {}) => {
+  { refreshThreads: z.boolean().optional(), refreshAccount: z.boolean().optional() },
+  async ({ refreshThreads, refreshAccount } = {}) => {
     await codex.ensureRunning();
+    if (refreshAccount) await codex.refreshAccount({ force: true });
     if (refreshThreads) {
       await codex.refreshThreads();
     }
@@ -209,16 +437,23 @@ registerAppOnlyTool(
   'Lightweight live poll while Codex is streaming or awaiting approval.',
   {},
   async () => {
+    await codex.ensureRunning();
+    await codex.refreshAccount();
     if (!codex.live.isStreaming && !codex.live.pendingApproval) {
       return appResult(await codex.getFullUiState());
     }
+    const state = await codex.getFullUiState();
     return appResult({
+      threadId: codex.activeThread?.id || '',
       isStreaming: codex.live.isStreaming,
       rateLimits: codex.rateLimits,
+      rateLimitsByLimitId: { ...codex.rateLimitsByLimitId },
+      accountUpdatedAt: codex.accountUpdatedAt,
+      accountRefreshError: codex.accountRefreshError,
+      resetCreditsCount: codex.rateLimitResetCredits?.availableCount ?? 0,
       tokenUsage: codex.tokenUsage,
       live: {
-        ...codex.live,
-        toolExecutions: [...codex.live.toolExecutions],
+        ...state.live,
       },
     });
   },

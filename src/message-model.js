@@ -69,7 +69,7 @@ export function computeBlockSignature(block, { expandedToolGroups, expandedToolC
     const toolsSig = (block.tools || [])
       .map((t) => {
         const cardOpen = expandedToolCards.has(String(t.toolCallId || t.title || '')) ? 1 : 0;
-        return `${t.toolCallId}:${t.status}:${t.exitCode ?? ''}:${hashText(t.title)}:${hashText(t.output)}:${t.error ? hashText(t.error) : ''}:${cardOpen}`;
+        return `${t.toolCallId}:${t.status}:${Boolean(t.isError)}:${t.exitCode ?? ''}:${hashText(t.title)}:${hashText(t.output)}:${t.error ? hashText(t.error) : ''}:${cardOpen}`;
       })
       .join('|');
     return `tg:${block.id}:${groupOpen}:${toolsSig}`;

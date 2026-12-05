@@ -38,14 +38,15 @@ export function classifyHref(rawHref) {
   // Workspace/local file paths (Windows C:\..., file:///..., relative ./..., or file.ext:line)
   let cleanPath = href;
   if (/^file:\/\//i.test(cleanPath)) {
-    const stripped = cleanPath.replace(/^file:\/\/\/?/i, '');
     try {
-      cleanPath = decodeURIComponent(stripped);
+      const url = new URL(cleanPath);
+      const localPath = decodeURIComponent(url.pathname) + url.hash;
+      cleanPath = url.hostname && url.hostname !== 'localhost'
+        ? `//${url.hostname}${localPath}`
+        : localPath.replace(/^\/([a-zA-Z]:[\/])/, '$1');
     } catch {
-      cleanPath = stripped;
-    }
-    if (/^[a-zA-Z]:/.test(cleanPath) === false && !cleanPath.startsWith('/')) {
-      cleanPath = `/${cleanPath}`;
+      // Keep malformed URLs inspectable without throwing during Markdown rendering.
+      cleanPath = cleanPath.replace(/^file:\/\//i, '');
     }
   }
   let line = '';

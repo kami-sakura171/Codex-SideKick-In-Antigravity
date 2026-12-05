@@ -5,7 +5,18 @@
       "args": [
         "${PLUGIN_ROOT}/server.mjs",
         "--data-dir=${PLUGIN_DATA}"
-      ]
+      ],
+      "tools": {
+        "ask_codex": {
+          "eager": true
+        },
+        "review_with_codex": {
+          "eager": true
+        },
+        "codex_job_status": {
+          "eager": true
+        }
+      }
     }
   }
 }

@@ -7,7 +7,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.join(__dirname, 'dist');
 fs.mkdirSync(outDir, { recursive: true });
 
-const jsResult = await esbuild.build({
+// A separately bundled file supports hosts that prohibit Node child processes.
+const bundleArg = process.argv.find(arg => arg.startsWith('--bundle-file='));
+const jsResult = bundleArg ? null : await esbuild.build({
   entryPoints: [path.join(__dirname, 'src', 'app.js')],
   bundle: true,
   minify: true,
@@ -16,7 +18,9 @@ const jsResult = await esbuild.build({
   write: false,
 });
 
-const bundledJs = jsResult.outputFiles[0].text;
+const bundledJs = bundleArg
+  ? fs.readFileSync(path.resolve(bundleArg.slice('--bundle-file='.length)), 'utf8')
+  : jsResult.outputFiles[0].text;
 const css = fs.readFileSync(path.join(__dirname, 'src', 'styles.css'), 'utf-8');
 
 const html = `<!doctype html>

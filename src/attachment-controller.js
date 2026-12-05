@@ -197,7 +197,7 @@ export function createAttachmentController({
         localId,
         attachmentId: '',
         name: file.name || `screenshot-${localCounter}.png`,
-        mimeType: mime || 'image/png',
+        mimeType: mime || (/\.jpe?g$/i.test(file.name) ? 'image/jpeg' : /\.webp$/i.test(file.name) ? 'image/webp' : 'image/png'),
         sizeBytes: file.size || 0,
         width: 0,
         height: 0,
