@@ -1722,6 +1722,8 @@ function bindEvents() {
   });
 
   linkController.attach($('messages'));
+  $('messages').setAttribute('role', 'region');
+  $('messages').setAttribute('aria-label', '对话消息');
 
   document.addEventListener('click', (e) => {
     if (activeFloatMenu && !isEventInside(e, $('floatingMenu'))) {

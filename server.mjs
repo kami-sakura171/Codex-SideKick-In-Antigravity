@@ -142,41 +142,26 @@ registerAppResource(
 );
 
 function formatCodexJobResponse(res) {
-  if (res.status === 'running') {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `[Codex · 后台运行中 · job:${res.jobId} · ${res.model} · effort:${res.effort} · thread:${res.threadId}]\n当前状态: ${res.currentAction}\n请使用 codex_job_status(jobId: "${res.jobId}") 查询进度或结果。`,
-        },
-      ],
-      structuredContent: res,
-    };
-  }
-  const cmdNote = res.commands?.length
-    ? `\n[Commands: ${res.commands.map((c) => `${c.command} (${c.exitCode ?? c.status})`).join('; ')}]`
-    : '';
-  const diffNote = res.fileChanges?.length
-    ? `\n[Files changed: ${res.fileChanges.map((f) => f.path).join(', ')}]`
-    : '';
-  const scopeNote = res.outOfScopeFiles?.length
-    ? `\n[Out-of-scope edits warning: ${res.outOfScopeFiles.join(', ')}]`
-    : '';
-  const verifyNote = res.verifyResult
-    ? `\n[Verify \`${res.verifyResult.command}\`: ${res.verifyResult.ok ? 'PASS' : `FAIL (exit ${res.verifyResult.exitCode})`}${res.fixRoundsUsed ? `, auto-fix rounds: ${res.fixRoundsUsed}` : ''}]`
-    : '';
-  const errNote = res.error ? `\n[Error: ${res.error}]` : '';
   return {
-    isError: Boolean(res.status === 'failed' || (res.error && !res.text)),
-    content: [
-      {
-        type: 'text',
-        text: `[Codex · ${res.model} · effort:${res.effort} · job:${res.jobId} · thread:${res.threadId}]${cmdNote}${diffNote}${scopeNote}${verifyNote}${errNote}\n\n${res.text}`,
-      },
-    ],
+    isError: res.status === 'failed',
+    content: [{ type: 'text', text: `Codex job ${res.jobId}: ${res.status}. ${res.currentAction || ''} Use codex_job_status with detail="result" for output.` }],
     structuredContent: res,
   };
 }
+
+const dispatchSchema = {
+  confirmDispatch: z.boolean().optional().describe('Default true: return immediately with an inline model/effort picker; false dispatches without confirmation.'),
+  timeoutMs: z.number().int().positive().max(2147483647).optional().describe('Job-wide deadline in milliseconds, including confirmation, execution, verification, and repairs.'),
+};
+const workerPolicySchema = {
+  allowNewFiles: z.boolean().optional().describe('Allow new files (default false).'),
+  testPolicy: z.enum(['none', 'requested-only', 'allowed']).optional().describe('Worker test policy (default requested-only).'),
+  allowDependencies: z.boolean().optional().describe('Allow dependency changes (default false).'),
+  verificationOwner: z.enum(['host', 'orchestrator', 'worker']).optional().describe('Verification owner (default host); verifyCommand always runs on the host.'),
+  maxChangedFiles: z.number().int().nonnegative().optional(),
+  maxAddedLines: z.number().int().nonnegative().optional(),
+  maxDeletedLines: z.number().int().nonnegative().optional(),
+};
 
 registerAppTool(
   server,
@@ -184,13 +169,15 @@ registerAppTool(
   {
     title: 'Ask Local Codex CLI',
     description:
-      'Delegate a coding, debugging, investigation, or shell task to your locally installed OpenAI Codex CLI (`codex app-server`). Supports background execution, thread continuation, write-scope auditing (`allowedPaths`), and post-edit verification (`verifyCommand`). Avoid over-delegating tiny <15-line edits.',
+      'Delegate a coding, debugging, investigation, or shell task to your locally installed OpenAI Codex CLI (`codex app-server`). Defaults to gpt-6.1-sol/medium independently of panel preferences. Returns an inline confirmation picker by default; use confirmDispatch:false to skip. Supports strict allowedPaths audits and host verification; maxFixRounds defaults to 0. Avoid over-delegating tiny <15-line edits.',
     inputSchema: {
+      ...dispatchSchema,
+      ...workerPolicySchema,
       prompt: z.string().min(1).describe('Bounded task goal, target files/symbols, constraints, and acceptance criteria for Codex.'),
       cwd: z.string().optional().describe('Optional working directory override.'),
       model: z.string().optional().describe('Optional Codex model slug.'),
       effort: z
-        .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+        .enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
         .optional()
         .describe('Optional reasoning effort level.'),
       sandbox: z
@@ -202,20 +189,20 @@ registerAppTool(
         .optional()
         .describe('Optional existing Codex thread ID to continue in the same session.'),
       allowedPaths: z
-        .array(z.string())
+        .array(z.string().trim().min(1, 'allowedPaths patterns must not be blank'))
         .optional()
         .describe('Optional relative path/glob whitelist for write auditing (e.g. ["src/auth/**", "tests/**"]).'),
       verifyCommand: z
         .string()
         .optional()
-        .describe('Optional post-edit verification command (e.g. "npm test" or "node --check index.js"). If it fails, Codex auto-fixes before returning.'),
+        .describe('Optional post-edit verification command (e.g. "npm test" or "node --check index.js"). The host runs it once; opt into repairs with maxFixRounds.'),
       maxFixRounds: z
         .number()
         .int()
         .min(0)
         .max(2)
         .optional()
-        .describe('Max automatic fix rounds when verifyCommand fails (default 1, max 2).'),
+        .describe('Max automatic fix rounds when verifyCommand fails (default 0, max 2).'),
       background: z
         .boolean()
         .optional()
@@ -227,20 +214,9 @@ registerAppTool(
       },
     },
   },
-  async ({ prompt, cwd, model, effort, sandbox, threadId, allowedPaths, verifyCommand, maxFixRounds, background }) => {
+  async (args) => {
     try {
-      const res = await codex.askCodex({
-        prompt,
-        cwd,
-        model,
-        effort,
-        sandbox,
-        threadId,
-        allowedPaths,
-        verifyCommand,
-        maxFixRounds,
-        background,
-      });
+      const res = await codex.askCodex(args);
       return formatCodexJobResponse(res);
     } catch (err) {
       return {
@@ -257,8 +233,9 @@ registerAppTool(
   {
     title: 'Review Code with Codex',
     description:
-      'Run a read-only code or adversarial architecture/design review using local OpenAI Codex (`review/start`). Never modifies files.',
+      'Run a read-only code or adversarial architecture/design review using local OpenAI Codex (`review/start`). Uses a read-only sandbox and audits writes. Returns an inline confirmation picker by default. Model/effort are applied through thread start/resume configuration.',
     inputSchema: {
+      ...dispatchSchema,
       cwd: z.string().optional().describe('Optional repository working directory.'),
       target: z
         .enum(['uncommitted', 'baseBranch', 'custom'])
@@ -278,7 +255,7 @@ registerAppTool(
         .describe('Enable adversarial design-challenge review probing assumptions, races, data loss, security, and simpler alternatives.'),
       model: z.string().optional().describe('Optional Codex model slug.'),
       effort: z
-        .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+        .enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
         .optional()
         .describe('Optional reasoning effort level.'),
       background: z
@@ -311,10 +288,13 @@ registerAppTool(
   'codex_job_status',
   {
     title: 'Codex Job Status',
-    description: 'Check live progress or final result of background/recent Codex delegated tasks and reviews.',
+    description: 'Compact job status by default. Use detail:result for final output or full for diagnostics; sinceRevision and bounded waitMs (up to 30000) support long polling.',
     inputSchema: {
       jobId: z.string().optional().describe('Specific jobId to inspect; omit to list recent jobs.'),
       limit: z.number().int().min(1).max(30).optional().describe('Max recent jobs to return when jobId is omitted.'),
+      detail: z.enum(['summary', 'result', 'full']).optional(),
+      sinceRevision: z.number().int().nonnegative().optional(),
+      waitMs: z.number().int().min(0).max(30000).optional(),
     },
     _meta: {
       ui: {
@@ -322,27 +302,12 @@ registerAppTool(
       },
     },
   },
-  async ({ jobId, limit } = {}) => {
-    if (jobId) {
-      const job = codex.getHeadlessJob(jobId);
-      if (!job) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `未找到 Codex 任务: ${jobId}` }],
-        };
-      }
-      return formatCodexJobResponse(job);
-    }
-    const jobs = codex.listHeadlessJobs(limit || 10);
-    const summary = jobs.length
-      ? jobs
-          .map(
-            (j) =>
-              `- ${j.jobId} [${j.status}] (${j.kind}, ${Math.round((j.elapsedMs || 0) / 1000)}s) ${j.currentAction} — ${j.promptPreview}`,
-          )
-          .join('\n')
-      : '暂无 Codex 后台/委派任务记录。';
-    return appResult({ jobs }, summary);
+  async ({ jobId, limit, detail, sinceRevision, waitMs } = {}) => {
+    const result = jobId
+      ? await codex.headlessJobStatus(jobId, { detail, sinceRevision, waitMs })
+      : { jobs: await Promise.all(codex.listHeadlessJobs(limit || 10).map(j => codex.headlessJobStatus(j.jobId, { detail }))) };
+    if (!result) return { isError: true, content: [{ type: 'text', text: `Unknown job: ${jobId}` }] };
+    return { content: [{ type: 'text', text: jobId ? `Codex job ${jobId}: ${result.status}` : 'Recent Codex jobs' }], structuredContent: result };
   },
 );
 
@@ -368,6 +333,19 @@ server.registerTool(
   },
 );
 
+for (const [name, confirm] of [['app_codex_confirm_dispatch', true], ['app_codex_cancel_dispatch', false]]) {
+  registerAppTool(server, name, {
+    description: confirm ? 'Confirm model and effort and dispatch this waiting job.' : 'Cancel this waiting dispatch.',
+    inputSchema: confirm ? { jobId: z.string(), model: z.string(), effort: z.string() } : { jobId: z.string() },
+    _meta: { ui: { resourceUri: RUN_CARD_URI, visibility: ['app'] } },
+  }, async (args) => {
+    try {
+      const job = confirm ? await codex.confirmHeadlessDispatch(args) : await codex.cancelHeadlessJob(args.jobId);
+      return { content: [{ type: 'text', text: `Codex job ${job.jobId}: ${job.status}` }], structuredContent: job };
+    } catch (err) { return { isError: true, content: [{ type: 'text', text: err.message }] }; }
+  });
+}
+
 registerAppTool(
   server,
   'app_codex_run_card_state',
@@ -385,7 +363,7 @@ registerAppTool(
   },
   async ({ jobId } = {}) => {
     if (jobId) {
-      return appResult({ job: codex.getHeadlessJob(jobId), jobs: codex.listHeadlessJobs(5) });
+      return { content: [], structuredContent: { job: codex.getHeadlessJob(jobId) } };
     }
     return appResult({ jobs: codex.listHeadlessJobs(5) });
   },

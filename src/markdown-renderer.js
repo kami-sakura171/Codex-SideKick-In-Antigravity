@@ -171,7 +171,7 @@ export function createMarkdownRenderer() {
   });
 
   // Wrap tables in horizontal scroll container so wide tables never blow out the panel
-  md.renderer.rules.table_open = () => '<div class="md-table-wrap"><table>';
+  md.renderer.rules.table_open = () => '<div class="md-table-wrap" tabindex="0" role="region" aria-label="表格"><table>';
   md.renderer.rules.table_close = () => '</table></div>';
 
   // Link metadata attributes for LinkController
@@ -212,7 +212,7 @@ export function createMarkdownRenderer() {
         <span class="md-code-lang">${cleanLang || 'text'}</span>
         <button type="button" class="md-code-copy" data-copy-code="${escapeHtml(codeId)}">复制代码</button>
       </div>
-      <pre class="md-code-pre"><code>${escapeHtml(codeText)}</code></pre>
+      <pre class="md-code-pre" tabindex="0" role="region" aria-label="代码"><code>${escapeHtml(codeText)}</code></pre>
     </div>`;
   }
 

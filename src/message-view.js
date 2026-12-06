@@ -22,6 +22,9 @@ function formatDuration(ms) {
   return s ? `${m}m ${s}s` : `${m}m`;
 }
 
+const ASSISTANT_MARK = `<span class="assistant-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 14"/></svg></span>`;
+const ASSISTANT_HEAD = `<div class="assistant-head">${ASSISTANT_MARK}<span class="assistant-label">Codex</span></div>`;
+
 /**
  * Coordinates incremental message rendering across user bubbles, ordered assistant
  * blocks (thinking, markdown text, grouped tool executions, per-turn file changes),
@@ -86,7 +89,7 @@ export function createMessageView({
     const bubbleHtml = textStr
       ? `<div class="msg-user-bubble">
           <div class="msg-user-text ${isLong && !isExpanded ? 'clamped' : ''}">${esc(textStr)}</div>
-          ${isLong ? `<button type="button" class="msg-expand-btn" data-toggle-user-text="${esc(m.id)}">${isExpanded ? '收起' : '展开全文'}</button>` : ''}
+          ${isLong ? `<button type="button" class="msg-expand-btn" data-toggle-user-text="${esc(m.id)}" aria-expanded="${isExpanded}">${isExpanded ? '收起' : '展开全文'}</button>` : ''}
         </div>`
       : '';
 
@@ -126,12 +129,14 @@ export function createMessageView({
     if (block.kind === 'thinking') {
       el.className = 'thinking-block';
       const isOpen = expandedThinking.has(block.id) || isStreaming;
+      const excerpt = String(block.text || '').trim().split('\n')[0];
       el.innerHTML = `
         <button type="button" class="duration-toggle ${isOpen ? 'open' : ''}" data-toggle-think="${esc(block.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
           <span>思考过程</span>
-          <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
         </button>
-        ${isOpen ? `<div class="steps-panel"><div class="thinking-text">${esc(block.text)}</div></div>` : ''}
+        ${!isOpen && excerpt ? `<span class="thinking-excerpt" aria-hidden="true">${esc(excerpt.slice(0, 120))}</span>` : ''}
+        ${isOpen ? `<div class="steps-panel"><div class="thinking-text" tabindex="0" role="region" aria-label="思考过程">${esc(block.text)}</div></div>` : ''}
       `;
       el.querySelector('[data-toggle-think]').onclick = () => {
         if (expandedThinking.has(block.id)) expandedThinking.delete(block.id);
@@ -185,6 +190,7 @@ export function createMessageView({
     const wrapper = document.createElement('div');
     wrapper.className = 'msg-assistant';
     wrapper.dataset.msgId = m.id;
+    wrapper.innerHTML = ASSISTANT_HEAD;
 
     const blocks = normalizeAssistantBlocks(m);
     const headingCounts = new Map();
@@ -286,7 +292,7 @@ export function createMessageView({
       if (lastLiveSig !== 'confirming') {
         lastLiveSig = 'confirming';
         liveEl.classList.remove('hidden');
-        liveEl.innerHTML = `<div class="msg-assistant"><div class="live-status-row"><span class="streaming-dot"></span><span>正在确认发送结果...</span></div></div>`;
+        liveEl.innerHTML = `<div class="msg-assistant">${ASSISTANT_HEAD}<div class="live-status-row" role="status"><span class="streaming-dot" aria-hidden="true"></span><span>正在确认发送结果...</span></div></div>`;
       }
       return;
     }
@@ -295,7 +301,7 @@ export function createMessageView({
       if (lastLiveSig !== 'submitting') {
         lastLiveSig = 'submitting';
         liveEl.classList.remove('hidden');
-        liveEl.innerHTML = `<div class="msg-assistant"><div class="live-status-row"><span class="streaming-dot"></span><span>正在发送...</span></div></div>`;
+        liveEl.innerHTML = `<div class="msg-assistant">${ASSISTANT_HEAD}<div class="live-status-row" role="status"><span class="streaming-dot" aria-hidden="true"></span><span>正在发送...</span></div></div>`;
       }
       return;
     }
@@ -307,7 +313,8 @@ export function createMessageView({
       liveBlockNodes.clear();
       liveEl.classList.remove('hidden');
       liveEl.innerHTML = `<div class="msg-assistant" data-live-root="${esc(liveMsgId)}">
-        <div class="live-status-row"><span class="streaming-dot"></span><span class="live-elapsed-text">思考与执行中</span></div>
+        ${ASSISTANT_HEAD}
+        <div class="live-status-row"><span class="streaming-dot" aria-hidden="true"></span><span class="live-elapsed-text">思考与执行中</span></div>
         <div class="live-blocks-host"></div>
       </div>`;
     }
@@ -360,6 +367,11 @@ export function createMessageView({
     for (const oldId of Array.from(liveBlockNodes.keys())) {
       if (!nextIds.has(oldId)) liveBlockNodes.delete(oldId);
     }
+
+    // Move the visual caret without changing cached signatures or replacing nodes.
+    orderedNodes.forEach((el, i) => {
+      el.classList.toggle('is-streaming', i === orderedNodes.length - 1 && el.classList.contains('md-body'));
+    });
 
     const curChildren = Array.from(blocksHost.children);
     const sameOrder =

@@ -49,25 +49,26 @@ export function createToolView({
           const cardOpen = tool.status === 'running' || expandedToolCards.has(toolId);
           const hasCmd = Boolean(tool.title);
           const hasOut = Boolean(tool.output);
-          return `<details class="cmd-card" data-tool-card="${esc(toolId)}"${cardOpen ? ' open' : ''}>
+          return `<details class="cmd-card ${status.cls}" data-tool-card="${esc(toolId)}"${cardOpen ? ' open' : ''}>
             <summary>
+              <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
               <span class="cmd-name" title="${esc(tool.title || tool.toolName)}">${esc(tool.title || tool.toolName)}</span>
               <span class="cmd-summary-right">
                 <span class="cmd-status ${status.cls}">${esc(status.text)}</span>
               </span>
             </summary>
-            <div class="cmd-detail-bar">
+            ${hasCmd || hasOut ? `<div class="cmd-detail-bar">
               ${hasCmd ? `<button type="button" class="cmd-copy-btn" data-copy-cmd="${esc(toolId)}">复制命令</button>` : ''}
               ${hasOut ? `<button type="button" class="cmd-copy-btn" data-copy-out="${esc(toolId)}">复制输出</button>` : ''}
-            </div>
-            ${hasOut ? `<pre class="cmd-out">${esc(tool.output)}</pre>` : ''}
+            </div>` : ''}
+            ${hasOut ? `<pre class="cmd-out" tabindex="0" role="region" aria-label="工具输出">${esc(tool.output)}</pre>` : '<div class="cmd-empty">暂无文本输出</div>'}
           </details>`;
         }).join('')}</div>`
       : '';
 
     return `<div class="tool-group ${isGroupOpen ? 'open' : ''}" data-tool-group="${esc(group.id)}">
       <button type="button" class="tool-group-toggle" data-toggle-tg="${esc(group.id)}" aria-expanded="${isGroupOpen ? 'true' : 'false'}">
-        <svg class="tg-chevron" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+        <svg class="tg-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
         <span class="tg-label">${esc(summaryLabel)}</span>
         <span class="cmd-status ${groupStateCls}">${esc(groupStateText)}</span>
       </button>
@@ -142,7 +143,7 @@ export function createToolView({
             <span class="edits-stats"><span class="stat-add">+${totalAdd}</span> <span class="stat-del">−${totalDel}</span></span>
           </div>
         </div>
-        <button type="button" class="edits-view-btn" data-toggle-edits="${esc(editKey)}">${isOpen ? '收起变更' : '查看变更'}</button>
+        <button type="button" class="edits-view-btn" data-toggle-edits="${esc(editKey)}" aria-expanded="${isOpen}">${isOpen ? '收起变更' : '查看变更'}</button>
       </div>
       <div class="edits-files">${rowsHtml}</div>
       ${diffHtml}
